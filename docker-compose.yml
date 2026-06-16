@@ -55,6 +55,10 @@ services:
       - MONOLITH_DB_USER=root
       - MONOLITH_DB_PASSWORD=opencart
       - MONOLITH_DB_NAME=opencart
+      - WAREHOUSE_DB_HOST=warehouse-db
+      - WAREHOUSE_DB_USER=root
+      - WAREHOUSE_DB_PASSWORD=warehouse
+      - WAREHOUSE_DB_NAME=warehouse
       - WAREHOUSE_LOG=/logs/warehouse.log
       - OC_CACHE_DIR=/cache
     volumes:
@@ -62,6 +66,7 @@ services:
       - ./upload/system/storage/cache:/cache
     depends_on:
       - mysql
+      - warehouse-db
 
   mysql:
     image: mysql:5.7

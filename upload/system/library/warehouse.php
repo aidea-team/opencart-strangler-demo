@@ -88,7 +88,7 @@ class Warehouse {
 		$id = (int)$product['product_id'];
 
 		if (!$this->readsFromBc()) {
-			$this->log(['op' => 'read', 'article_id' => $id, 'served_by' => 'monolith', 'pct' => $this->percentage()]);
+			$this->log(['op' => 'read', 'article_id' => $id, 'served_by' => 'monolith', 'qty' => (int)($product['quantity'] ?? 0), 'pct' => $this->percentage()]);
 
 			return $product;
 		}
@@ -104,7 +104,7 @@ class Warehouse {
 
 		$product['quantity'] = (int)$article['quantity'];
 
-		$this->log(['op' => 'read', 'article_id' => $id, 'served_by' => 'bc', 'result' => 'ok', 'pct' => $this->percentage()]);
+		$this->log(['op' => 'read', 'article_id' => $id, 'served_by' => 'bc', 'result' => 'ok', 'qty' => (int)$article['quantity'], 'pct' => $this->percentage()]);
 
 		return $product;
 	}
@@ -112,7 +112,7 @@ class Warehouse {
 	/** Route a variant's stock (same rule, applied to one option value). */
 	public function routeVariantStock(int $product_id, int $variant_id, array $value): array {
 		if (!$this->readsFromBc()) {
-			$this->log(['op' => 'read', 'article_id' => $product_id, 'variant_id' => $variant_id, 'served_by' => 'monolith', 'pct' => $this->percentage()]);
+			$this->log(['op' => 'read', 'article_id' => $product_id, 'variant_id' => $variant_id, 'served_by' => 'monolith', 'qty' => (int)($value['quantity'] ?? 0), 'pct' => $this->percentage()]);
 
 			return $value;
 		}
@@ -133,7 +133,7 @@ class Warehouse {
 			}
 		}
 
-		$this->log(['op' => 'read', 'article_id' => $product_id, 'variant_id' => $variant_id, 'served_by' => 'bc', 'result' => 'ok', 'pct' => $this->percentage()]);
+		$this->log(['op' => 'read', 'article_id' => $product_id, 'variant_id' => $variant_id, 'served_by' => 'bc', 'result' => 'ok', 'qty' => (int)($value['quantity'] ?? 0), 'pct' => $this->percentage()]);
 
 		return $value;
 	}
@@ -174,15 +174,44 @@ class Warehouse {
 		$legacy();
 
 		$bc_ok = false;
+		$bc_qty = null;
 
 		try {
-			$bc();
+			$response = $bc();
 			$bc_ok = true;
+			$bc_qty = isset($response['quantity']) ? (int)$response['quantity'] : null;
 		} catch (\Throwable $e) {
 			$bc_ok = false;
 		}
 
-		$this->log(['op' => 'write', 'kind' => $kind, 'article_id' => $article_id, 'monolith' => 'ok', 'bc' => $bc_ok ? 'ok' : 'fail']);
+		// Capture the post-write base quantity on each side, frozen at write time:
+		// the log line records what was true then, not whatever the DBs hold later.
+		$this->log([
+			'op' => 'write',
+			'kind' => $kind,
+			'article_id' => $article_id,
+			'monolith' => 'ok',
+			'bc' => $bc_ok ? 'ok' : 'fail',
+			'monolith_qty' => $this->monolithQuantity($article_id),
+			'bc_qty' => $bc_qty,
+		]);
+	}
+
+	/** Current base quantity in the monolith, for freezing into a write log line. */
+	private function monolithQuantity(int $article_id): ?int {
+		$db = $this->registry->get('db');
+
+		if (!$db) {
+			return null;
+		}
+
+		try {
+			$query = $db->query("SELECT `quantity` FROM `" . DB_PREFIX . "product` WHERE `product_id` = '" . (int)$article_id . "'");
+
+			return $query->num_rows ? (int)$query->row['quantity'] : null;
+		} catch (\Throwable $e) {
+			return null;
+		}
 	}
 
 	// ---- HTTP to the BC (curl, tight timeouts so a missing BC never hangs a page) ----

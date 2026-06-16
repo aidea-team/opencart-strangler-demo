@@ -25,12 +25,22 @@ DB = {
     "password": os.environ.get("MONOLITH_DB_PASSWORD", "opencart"),
     "database": os.environ.get("MONOLITH_DB_NAME", "opencart"),
 }
+WH_DB = {
+    "host": os.environ.get("WAREHOUSE_DB_HOST", "warehouse-db"),
+    "user": os.environ.get("WAREHOUSE_DB_USER", "root"),
+    "password": os.environ.get("WAREHOUSE_DB_PASSWORD", "warehouse"),
+    "database": os.environ.get("WAREHOUSE_DB_NAME", "warehouse"),
+}
 
 app = FastAPI(title="Warehouse routing dashboard")
 
 
 def _conn():
     return pymysql.connect(cursorclass=pymysql.cursors.DictCursor, autocommit=True, **DB)
+
+
+def _wh_conn():
+    return pymysql.connect(cursorclass=pymysql.cursors.DictCursor, autocommit=True, **WH_DB)
 
 
 def get_pct() -> int:
@@ -73,6 +83,33 @@ def tail_log(limit: int = 100) -> list[dict]:
     return lines
 
 
+def get_identity() -> dict:
+    """Light identity check: compare base `quantity` per article across the two DBs.
+
+    Not table/row counts (they lie across different schemas), not per-write checks
+    (named, deliberately skipped) — just: for each article, does the monolith's
+    quantity match the BC's?
+    """
+    try:
+        with _conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT product_id AS id, quantity FROM oc_product")
+            monolith = {r["id"]: int(r["quantity"]) for r in cur.fetchall()}
+        with _wh_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, sku, quantity FROM articles")
+            warehouse = {r["id"]: r for r in cur.fetchall()}
+    except Exception as exc:
+        return {"error": str(exc), "total": 0, "in_sync": 0, "drifted": []}
+
+    drifted = []
+    for article_id, row in sorted(warehouse.items()):
+        bc = int(row["quantity"])
+        mono = monolith.get(article_id)
+        if mono != bc:
+            drifted.append({"article_id": article_id, "sku": row["sku"], "monolith": mono, "bc": bc})
+    total = len(warehouse)
+    return {"total": total, "in_sync": total - len(drifted), "drifted": drifted}
+
+
 class Pct(BaseModel):
     pct: int = Field(ge=0, le=100)
 
@@ -89,7 +126,14 @@ def api_put_pct(body: Pct) -> dict:
 
 @app.get("/api/log")
 def api_log() -> dict:
+    # The quantities are frozen into each line by the wrapper at event time; the
+    # dashboard never recomputes them, so historical lines never change.
     return {"lines": tail_log()}
+
+
+@app.get("/api/identity")
+def api_identity() -> dict:
+    return get_identity()
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -124,6 +168,12 @@ PAGE = """<!doctype html>
   .ok { color: #5ed29a; font-weight: 600; }
   .fail { color: #f08a7a; font-weight: 600; }
   .empty { padding: 40px 24px; color: #5b6b7c; }
+  .identity { padding: 14px 24px; border-bottom: 1px solid #243140; display: flex; align-items: center; gap: 14px; font-size: 13px; }
+  .badge { padding: 3px 12px; border-radius: 12px; font-weight: 700; font-size: 13px; }
+  .synced { background: #16352a; color: #5ed29a; }
+  .drift { background: #3a201c; color: #f08a7a; }
+  .drift-list { font-family: 'Fira Code', monospace; color: #f0a08a; }
+  .identity .hint { margin-left: auto; }
 </style>
 </head>
 <body>
@@ -134,11 +184,16 @@ PAGE = """<!doctype html>
 <div class="knob">
   <div class="pct"><span id="pctval">0</span>%<br><small>reads to the BC</small></div>
   <input type="range" id="slider" min="0" max="100" value="0">
-  <div class="hint">Reads only. Writes always double-write to both. The BC has no implementation until Block 5, so pushing this up breaks product pages on purpose.</div>
+  <div class="hint">Reads only. Writes always double-write to both. Higher = more product reads served by the BC.</div>
+</div>
+<div class="identity">
+  <span id="idbadge" class="badge synced">checking…</span>
+  <span id="iddrift" class="drift-list"></span>
+  <span class="hint">identity check: quantity, per SKU, monolith vs BC</span>
 </div>
 <table>
-  <thead><tr><th>op</th><th>article</th><th>detail</th></tr></thead>
-  <tbody id="log"><tr><td colspan="3" class="empty">waiting for traffic…</td></tr></tbody>
+  <thead><tr><th>op</th><th>article</th><th>detail</th><th>monolith</th><th>bc</th></tr></thead>
+  <tbody id="log"><tr><td colspan="5" class="empty">waiting for traffic…</td></tr></tbody>
 </table>
 <script>
 const slider = document.getElementById('slider');
@@ -168,18 +223,47 @@ function row(line) {
     const b = `bc <span class="${line.bc === 'ok' ? 'ok' : 'fail'}">${line.bc}</span>`;
     detail = `${line.kind} &middot; ${m} &middot; ${b}`;
   }
-  return `<tr><td>${tag}</td><td>${line.article_id ?? ''}</td><td>${detail}</td></tr>`;
+  // Per-line quantity, frozen at event time by the wrapper (never recomputed):
+  // a read shows the value it served (its side only); a write shows both sides.
+  let mq = '', bq = '';
+  if (op === 'read' && line.qty != null) {
+    if (line.served_by === 'bc') bq = `<span class="bc">${line.qty}</span>`;
+    else mq = `<span class="monolith">${line.qty}</span>`;
+  } else if (op === 'write') {
+    const same = line.monolith_qty != null && line.monolith_qty === line.bc_qty;
+    const cls = same ? 'ok' : 'fail';
+    mq = `<span class="${cls}">${line.monolith_qty ?? '–'}</span>`;
+    bq = `<span class="${cls}">${line.bc_qty ?? '–'}</span>`;
+  }
+  return `<tr><td>${tag}</td><td>${line.article_id ?? ''}</td><td>${detail}</td><td>${mq}</td><td>${bq}</td></tr>`;
 }
 
 async function loadLog() {
   const r = await fetch('/api/log'); const d = await r.json();
   const lines = (d.lines || []).slice().reverse();
-  logBody.innerHTML = lines.length ? lines.map(row).join('') : '<tr><td colspan="3" class="empty">waiting for traffic…</td></tr>';
+  logBody.innerHTML = lines.length ? lines.map(row).join('') : '<tr><td colspan="5" class="empty">waiting for traffic…</td></tr>';
+}
+
+const idbadge = document.getElementById('idbadge');
+const iddrift = document.getElementById('iddrift');
+async function loadIdentity() {
+  const d = await (await fetch('/api/identity')).json();
+  const drift = d.drifted || [];
+  if (d.error) {
+    idbadge.className = 'badge drift'; idbadge.textContent = 'identity: db error'; iddrift.textContent = '';
+  } else if (drift.length === 0) {
+    idbadge.className = 'badge synced'; idbadge.textContent = `${d.in_sync}/${d.total} in sync`; iddrift.textContent = '';
+  } else {
+    idbadge.className = 'badge drift'; idbadge.textContent = `${drift.length} drifted`;
+    iddrift.textContent = drift.map(x => `${x.sku}: monolith ${x.monolith} ≠ bc ${x.bc}`).join('   ');
+  }
 }
 
 loadPct();
 loadLog();
+loadIdentity();
 setInterval(loadLog, 1500);
+setInterval(loadIdentity, 2000);
 </script>
 </body>
 </html>
