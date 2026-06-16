@@ -46,6 +46,23 @@ services:
       - MYSQL_ROOT_PASSWORD=warehouse
       - MYSQL_DATABASE=warehouse
 
+  warehouse-dashboard:
+    build: dashboard
+    ports:
+      - "8050:8050"
+    environment:
+      - MONOLITH_DB_HOST=mysql
+      - MONOLITH_DB_USER=root
+      - MONOLITH_DB_PASSWORD=opencart
+      - MONOLITH_DB_NAME=opencart
+      - WAREHOUSE_LOG=/logs/warehouse.log
+      - OC_CACHE_DIR=/cache
+    volumes:
+      - ./upload/system/storage/logs:/logs:ro
+      - ./upload/system/storage/cache:/cache
+    depends_on:
+      - mysql
+
   mysql:
     image: mysql:5.7
     ports:
