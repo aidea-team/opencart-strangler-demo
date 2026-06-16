@@ -165,6 +165,30 @@ class Article(BaseModel):
             self._record_event(OutOfStockReached(article_id=self.id, occurred_at=now))
         self._record_status_change(old_status, now)
 
+    def set_variant_quantity(self, variant_id: int, new_value: int) -> None:
+        """Set one variant's count directly (per-counter; the base is untouched).
+
+        The monolith tracks option-value stock as its own row, and the wrapper
+        wraps that row's write separately, so the BC operates on the single
+        counter. Variant-only operations are deliberately event-less: the event
+        model is article-level.
+        """
+        self._variant(variant_id).quantity = Quantity(value=new_value)
+
+    def decrement_variant(self, variant_id: int, amount: int) -> None:
+        """Decrement one variant only (oversell raises; no-op when not tracked)."""
+        variant = self._variant(variant_id)
+        if not variant.subtract:
+            return
+        variant.quantity = variant.quantity.decrease(amount)
+
+    def restock_variant(self, variant_id: int, amount: int) -> None:
+        """Restock one variant only."""
+        variant = self._variant(variant_id)
+        if not variant.subtract:
+            return
+        variant.quantity = variant.quantity.increase(amount)
+
     def pending_events(self) -> list[DomainEvent]:
         """The events recorded by this aggregate since load.
 

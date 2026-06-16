@@ -1,19 +1,22 @@
 """HTTP surface of the Warehouse BC.
 
-The route shape and the response model come from the Lesson 5 API contract:
+The read route and its response shape come from the Lesson 5 API contract:
 `GET /articles/{article_id}` is the extracted equivalent of OpenCart's
 `index.php?route=product/product&product_id=N`. The response mirrors the
 aggregate: id, sku, name (Catalog projection), price (snapshot), quantity,
 stock_status (derived), variants. No description — that is Catalog's.
 
-The handler is deliberately not implemented. It exists so the contract is
-visible — and so the facade has a real route to hit — and returns 501 until
-the application code lands in Block 4 and persistence in Block 5.
+The write routes are the contract the monolith's wrapper (Block 3) drives:
+per-counter set / decrement / restock, for the base article and for a single
+variant. Each goes through the aggregate, so the invariants apply, then saves.
 """
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from ports.repository import ArticleRepository
+from app.dependencies import get_article_repository
+from domain.article import Article
+from ports.repository import ArticleNotFoundError, ArticleRepository
+from usecases import stock
 
 router = APIRouter()
 
@@ -39,15 +42,39 @@ class ArticleResponse(BaseModel):
     variants: list[VariantStockResponse]
 
 
-def get_article_repository() -> ArticleRepository:
-    """Dependency provider for the repository port. No adapter is wired yet."""
-    raise HTTPException(
-        status_code=501,
-        detail=(
-            "Warehouse BC is up, but this route has no implementation yet: "
-            "application code lands in Block 4, persistence in Block 5."
-        ),
+class QuantityBody(BaseModel):
+    quantity: int = Field(ge=0)
+
+
+class AmountBody(BaseModel):
+    amount: int = Field(gt=0)
+
+
+def _to_response(article: Article) -> ArticleResponse:
+    return ArticleResponse(
+        id=article.id,
+        sku=str(article.sku),
+        name=article.name,
+        price=MoneyResponse(amount_cents=article.price.amount_cents, currency=article.price.currency),
+        quantity=article.quantity.value,
+        stock_status=article.stock_status.value,
+        variants=[
+            VariantStockResponse(id=v.id, quantity=v.quantity.value, subtract=v.subtract)
+            for v in article.variants
+        ],
     )
+
+
+async def _run(coro) -> ArticleResponse:
+    """Run a use case, mapping domain errors to HTTP status codes."""
+    try:
+        article = await coro
+    except ArticleNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        # oversell, unknown variant, invalid value — a domain rule said no
+        raise HTTPException(status_code=409, detail=str(exc))
+    return _to_response(article)
 
 
 @router.get("/articles/{article_id}", response_model=ArticleResponse)
@@ -55,4 +82,65 @@ async def get_article(
     article_id: int,
     repo: ArticleRepository = Depends(get_article_repository),
 ) -> ArticleResponse:
-    raise NotImplementedError  # unreachable until get_article_repository is wired
+    try:
+        article = await repo.find_by_id(article_id)
+    except ArticleNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return _to_response(article)
+
+
+@router.put("/articles/{article_id}/quantity", response_model=ArticleResponse)
+async def set_quantity(
+    article_id: int,
+    body: QuantityBody,
+    repo: ArticleRepository = Depends(get_article_repository),
+) -> ArticleResponse:
+    return await _run(stock.set_quantity(repo, article_id, body.quantity))
+
+
+@router.put("/articles/{article_id}/variants/{variant_id}/quantity", response_model=ArticleResponse)
+async def set_variant_quantity(
+    article_id: int,
+    variant_id: int,
+    body: QuantityBody,
+    repo: ArticleRepository = Depends(get_article_repository),
+) -> ArticleResponse:
+    return await _run(stock.set_variant_quantity(repo, article_id, variant_id, body.quantity))
+
+
+@router.post("/articles/{article_id}/decrement", response_model=ArticleResponse)
+async def decrement(
+    article_id: int,
+    body: AmountBody,
+    repo: ArticleRepository = Depends(get_article_repository),
+) -> ArticleResponse:
+    return await _run(stock.decrement(repo, article_id, body.amount))
+
+
+@router.post("/articles/{article_id}/restock", response_model=ArticleResponse)
+async def restock(
+    article_id: int,
+    body: AmountBody,
+    repo: ArticleRepository = Depends(get_article_repository),
+) -> ArticleResponse:
+    return await _run(stock.restock(repo, article_id, body.amount))
+
+
+@router.post("/articles/{article_id}/variants/{variant_id}/decrement", response_model=ArticleResponse)
+async def decrement_variant(
+    article_id: int,
+    variant_id: int,
+    body: AmountBody,
+    repo: ArticleRepository = Depends(get_article_repository),
+) -> ArticleResponse:
+    return await _run(stock.decrement_variant(repo, article_id, variant_id, body.amount))
+
+
+@router.post("/articles/{article_id}/variants/{variant_id}/restock", response_model=ArticleResponse)
+async def restock_variant(
+    article_id: int,
+    variant_id: int,
+    body: AmountBody,
+    repo: ArticleRepository = Depends(get_article_repository),
+) -> ArticleResponse:
+    return await _run(stock.restock_variant(repo, article_id, variant_id, body.amount))

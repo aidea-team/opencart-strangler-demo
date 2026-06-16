@@ -15,10 +15,19 @@ def test_health_returns_200():
     assert "version" in body
 
 
-def test_get_article_route_exists_but_is_not_implemented():
+def test_get_article_reports_501_without_persistence_wired():
+    # In the test environment no WAREHOUSE_DB_* env is set, so the repository is
+    # never wired and the route reports 501. Wired against warehouse-db it serves.
     response = client.get("/articles/42")
     assert response.status_code == 501
-    assert "Block 4" in response.json()["detail"]
+    assert "persistence" in response.json()["detail"].lower()
+
+
+def test_write_routes_are_declared_in_openapi():
+    paths = client.get("/openapi.json").json()["paths"]
+    assert "/articles/{article_id}/quantity" in paths
+    assert "/articles/{article_id}/decrement" in paths
+    assert "/articles/{article_id}/variants/{variant_id}/restock" in paths
 
 
 def test_contract_shape_is_declared_in_openapi():
