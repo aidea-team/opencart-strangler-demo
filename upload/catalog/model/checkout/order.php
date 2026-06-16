@@ -850,17 +850,23 @@ class Order extends \Opencart\System\Engine\Model {
 
 				foreach ($order_products as $order_product) {
 					// Stock subtraction
-					$this->db->query("UPDATE `" . DB_PREFIX . "product` SET `quantity` = (`quantity` - " . (int)$order_product['quantity'] . ") WHERE `product_id` = '" . (int)$order_product['product_id'] . "' AND `subtract` = '1'");
+					$this->warehouse->decrement((int)$order_product['product_id'], (int)$order_product['quantity'], function () use ($order_product): void {
+						$this->db->query("UPDATE `" . DB_PREFIX . "product` SET `quantity` = (`quantity` - " . (int)$order_product['quantity'] . ") WHERE `product_id` = '" . (int)$order_product['product_id'] . "' AND `subtract` = '1'");
+					});
 
 					// Stock subtraction from master product
 					if ($order_product['master_id']) {
-						$this->db->query("UPDATE `" . DB_PREFIX . "product` SET `quantity` = (`quantity` - " . (int)$order_product['quantity'] . ") WHERE `product_id` = '" . (int)$order_product['master_id'] . "' AND `subtract` = '1'");
+						$this->warehouse->decrement((int)$order_product['master_id'], (int)$order_product['quantity'], function () use ($order_product): void {
+							$this->db->query("UPDATE `" . DB_PREFIX . "product` SET `quantity` = (`quantity` - " . (int)$order_product['quantity'] . ") WHERE `product_id` = '" . (int)$order_product['master_id'] . "' AND `subtract` = '1'");
+						});
 					}
 
 					$order_options = $this->model_checkout_order->getOptions($order_id, $order_product['order_product_id']);
 
 					foreach ($order_options as $order_option) {
-						$this->db->query("UPDATE `" . DB_PREFIX . "product_option_value` SET `quantity` = (`quantity` - " . (int)$order_product['quantity'] . ") WHERE `product_option_value_id` = '" . (int)$order_option['product_option_value_id'] . "' AND `subtract` = '1'");
+						$this->warehouse->decrementVariant((int)$order_product['product_id'], (int)$order_option['product_option_value_id'], (int)$order_product['quantity'], function () use ($order_product, $order_option): void {
+							$this->db->query("UPDATE `" . DB_PREFIX . "product_option_value` SET `quantity` = (`quantity` - " . (int)$order_product['quantity'] . ") WHERE `product_option_value_id` = '" . (int)$order_option['product_option_value_id'] . "' AND `subtract` = '1'");
+						});
 					}
 				}
 			}
@@ -926,17 +932,23 @@ class Order extends \Opencart\System\Engine\Model {
 			if (in_array($order_info['order_status_id'], (array)$this->config->get('config_processing_status') + (array)$this->config->get('config_complete_status')) && !in_array($order_status_id, (array)$this->config->get('config_processing_status') + (array)$this->config->get('config_complete_status'))) {
 				// Restock
 				foreach ($order_products as $order_product) {
-					$this->db->query("UPDATE `" . DB_PREFIX . "product` SET `quantity` = (`quantity` + " . (int)$order_product['quantity'] . ") WHERE `product_id` = '" . (int)$order_product['product_id'] . "' AND `subtract` = '1'");
+					$this->warehouse->restock((int)$order_product['product_id'], (int)$order_product['quantity'], function () use ($order_product): void {
+						$this->db->query("UPDATE `" . DB_PREFIX . "product` SET `quantity` = (`quantity` + " . (int)$order_product['quantity'] . ") WHERE `product_id` = '" . (int)$order_product['product_id'] . "' AND `subtract` = '1'");
+					});
 
 					// Restock the master product stock level if product is a variant
 					if ($order_product['master_id']) {
-						$this->db->query("UPDATE `" . DB_PREFIX . "product` SET `quantity` = (`quantity` + " . (int)$order_product['quantity'] . ") WHERE `product_id` = '" . (int)$order_product['master_id'] . "' AND `subtract` = '1'");
+						$this->warehouse->restock((int)$order_product['master_id'], (int)$order_product['quantity'], function () use ($order_product): void {
+							$this->db->query("UPDATE `" . DB_PREFIX . "product` SET `quantity` = (`quantity` + " . (int)$order_product['quantity'] . ") WHERE `product_id` = '" . (int)$order_product['master_id'] . "' AND `subtract` = '1'");
+						});
 					}
 
 					$order_options = $this->model_checkout_order->getOptions($order_id, $order_product['order_product_id']);
 
 					foreach ($order_options as $order_option) {
-						$this->db->query("UPDATE `" . DB_PREFIX . "product_option_value` SET `quantity` = (`quantity` + " . (int)$order_product['quantity'] . ") WHERE `product_option_value_id` = '" . (int)$order_option['product_option_value_id'] . "' AND `subtract` = '1'");
+						$this->warehouse->restockVariant((int)$order_product['product_id'], (int)$order_option['product_option_value_id'], (int)$order_product['quantity'], function () use ($order_product, $order_option): void {
+							$this->db->query("UPDATE `" . DB_PREFIX . "product_option_value` SET `quantity` = (`quantity` + " . (int)$order_product['quantity'] . ") WHERE `product_option_value_id` = '" . (int)$order_option['product_option_value_id'] . "' AND `subtract` = '1'");
+						});
 					}
 				}
 

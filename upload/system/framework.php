@@ -149,6 +149,9 @@ if ($config->get('db_autostart')) {
 	$registry->set('db', $db);
 }
 
+// Warehouse BC seam (Lesson 6) — the single in-code wrapper every stock touchpoint routes through
+$registry->set('warehouse', new \Opencart\System\Library\Warehouse($registry));
+
 // Session
 if ($config->get('session_autostart')) {
 	$session = new \Opencart\System\Library\Session($config->get('session_engine'), $registry);

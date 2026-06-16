@@ -46,7 +46,9 @@ class Product extends \Opencart\System\Engine\Model {
 	 * $this->model_catalog_product->editQuantity($product_id, $quantity);
 	 */
 	public function editQuantity(int $product_id, int $quantity): void {
-		$this->db->query("UPDATE `" . DB_PREFIX . "product` SET `quantity` = '" . (int)$quantity . "' WHERE `product_id` = '" . (int)$product_id . "'");
+		$this->warehouse->setQuantity($product_id, $quantity, function () use ($product_id, $quantity): void {
+			$this->db->query("UPDATE `" . DB_PREFIX . "product` SET `quantity` = '" . (int)$quantity . "' WHERE `product_id` = '" . (int)$product_id . "'");
+		});
 	}
 
 	/**
@@ -76,7 +78,7 @@ class Product extends \Opencart\System\Engine\Model {
 			$product_data['rating'] = (int)$query->row['rating'];
 			$product_data['reviews'] = (int)$query->row['reviews'] ? $query->row['reviews'] : 0;
 
-			return $product_data;
+			return $this->warehouse->routeProductStock($product_data);
 		} else {
 			return [];
 		}
@@ -512,7 +514,9 @@ class Product extends \Opencart\System\Engine\Model {
 	 * $this->model_catalog_product->editOptionQuantity($product_id, $product_option_id, $product_option_value_id, $quantity);
 	 */
 	public function editOptionQuantity(int $product_id, int $product_option_id, int $product_option_value_id, int $quantity): void {
-		$this->db->query("UPDATE `" . DB_PREFIX . "product_option_value` SET `quantity` = '" . (int)$quantity . "' WHERE `product_id` = '" . (int)$product_id . "' AND `product_option_id` = '" . (int)$product_option_id . "' AND `product_option_value_id` = '" . (int)$product_option_value_id . "'");
+		$this->warehouse->setVariantQuantity($product_id, $product_option_value_id, $quantity, function () use ($product_id, $product_option_id, $product_option_value_id, $quantity): void {
+			$this->db->query("UPDATE `" . DB_PREFIX . "product_option_value` SET `quantity` = '" . (int)$quantity . "' WHERE `product_id` = '" . (int)$product_id . "' AND `product_option_id` = '" . (int)$product_option_id . "' AND `product_option_value_id` = '" . (int)$product_option_value_id . "'");
+		});
 	}
 
 	/**
@@ -583,7 +587,7 @@ class Product extends \Opencart\System\Engine\Model {
 	public function getOptionValue(int $product_id, int $product_option_value_id): array {
 		$query = $this->db->query("SELECT `pov`.`option_value_id`, `ovd`.`name`, `pov`.`quantity`, `pov`.`subtract`, `pov`.`price`, `pov`.`price_prefix`, `pov`.`points`, `pov`.`points_prefix`, `pov`.`weight`, `pov`.`weight_prefix` FROM `" . DB_PREFIX . "product_option_value` `pov` LEFT JOIN `" . DB_PREFIX . "option_value` `ov` ON (`pov`.`option_value_id` = `ov`.`option_value_id`) LEFT JOIN `" . DB_PREFIX . "option_value_description` `ovd` ON (`ov`.`option_value_id` = `ovd`.`option_value_id`) WHERE `pov`.`product_id` = '" . (int)$product_id . "' AND `pov`.`product_option_value_id` = '" . (int)$product_option_value_id . "' AND `ovd`.`language_id` = '" . (int)$this->config->get('config_language_id') . "'");
 
-		return $query->row;
+		return $this->warehouse->routeVariantStock($product_id, $product_option_value_id, $query->row);
 	}
 
 	/**
@@ -605,7 +609,15 @@ class Product extends \Opencart\System\Engine\Model {
 	public function getOptionValues(int $product_id, int $product_option_id): array {
 		$query = $this->db->query("SELECT * FROM `" . DB_PREFIX . "product_option_value` `pov` LEFT JOIN `" . DB_PREFIX . "option_value` `ov` ON (`pov`.`option_value_id` = `ov`.`option_value_id`) LEFT JOIN `" . DB_PREFIX . "option_value_description` `ovd` ON (`ov`.`option_value_id` = `ovd`.`option_value_id`) WHERE `pov`.`product_id` = '" . (int)$product_id . "' AND `pov`.`product_option_id` = '" . (int)$product_option_id . "' AND `ovd`.`language_id` = '" . (int)$this->config->get('config_language_id') . "' ORDER BY `ov`.`sort_order`");
 
-		return $query->rows;
+		$values = $query->rows;
+
+		foreach ($values as &$value) {
+			$value = $this->warehouse->routeVariantStock($product_id, (int)$value['product_option_value_id'], $value);
+		}
+
+		unset($value);
+
+		return $values;
 	}
 
 	/**
