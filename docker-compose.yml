@@ -23,6 +23,26 @@ services:
     build: bc-warehouse
     ports:
       - "8000:8000"
+    environment:
+      - WAREHOUSE_DB_HOST=warehouse-db
+      - WAREHOUSE_DB_USER=root
+      - WAREHOUSE_DB_PASSWORD=warehouse
+      - WAREHOUSE_DB_NAME=warehouse
+      - MONOLITH_DB_HOST=mysql
+      - MONOLITH_DB_USER=root
+      - MONOLITH_DB_PASSWORD=opencart
+      - MONOLITH_DB_NAME=opencart
+    depends_on:
+      - warehouse-db
+      - mysql
+
+  warehouse-db:
+    image: mysql:5.7
+    ports:
+      - "3307:3306"
+    environment:
+      - MYSQL_ROOT_PASSWORD=warehouse
+      - MYSQL_DATABASE=warehouse
 
   mysql:
     image: mysql:5.7
