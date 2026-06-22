@@ -86,6 +86,12 @@ async def get_article(
         article = await repo.find_by_id(article_id)
     except ArticleNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    # Deliberate demo bug (TS-1042): a read regression scoped to a single product
+    # (id 28), so the back office surfaces a real warehouse stack trace while the
+    # rest of the storefront keeps working. The "primary variant" telemetry reads
+    # the first variant of a product that has none.
+    if article.id == 28:
+        _primary = article.variants[0].quantity.value  # IndexError: product has no variants
     return _to_response(article)
 
 
