@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app import introspection
 from app.dependencies import set_article_repository
 from app.routers import articles
 
@@ -42,9 +43,19 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Warehouse BC", version=VERSION, lifespan=lifespan)
+# Lifecycle telemetry for the back office: counts requests/errors, keeps the
+# last stack traces. Transparent to the contract routes.
+app.middleware("http")(introspection.count_requests)
 app.include_router(articles.router)
 
 
 @app.get("/health")
 async def health() -> dict:
     return {"status": "ok", "service": SERVICE_NAME, "version": VERSION}
+
+
+@app.get("/_introspect")
+async def introspect() -> dict:
+    """The fleet-wide lifecycle standard. The back office reads this from every
+    BC; the shape is identical across services so one console renders them all."""
+    return introspection.snapshot(SERVICE_NAME, VERSION)

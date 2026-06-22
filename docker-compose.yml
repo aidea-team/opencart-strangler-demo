@@ -34,9 +34,25 @@ services:
       - MONOLITH_DB_USER=root
       - MONOLITH_DB_PASSWORD=opencart
       - MONOLITH_DB_NAME=opencart
+      - DEPLOYED_AT=2026-06-20T08:00:00Z
     depends_on:
       - warehouse-db
       - mysql
+
+  mock-bc:
+    build: mock-bc
+    ports:
+      - "8001:8000"
+
+  back-office:
+    build: back-office
+    ports:
+      - "8060:8060"
+    environment:
+      - BC_REGISTRY=http://bc-warehouse:8000,http://mock-bc:8000
+    depends_on:
+      - bc-warehouse
+      - mock-bc
 
   warehouse-db:
     image: mysql:5.7
